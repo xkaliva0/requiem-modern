@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import tkinter as tk
 import winreg
 from tkinter import filedialog
@@ -28,7 +29,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageTk
 import game_cfg
 import patch_d3d
 
-APP, VERSION = "Requiem Modern", "2.1.1"
+APP, VERSION = "Requiem Modern", "2.1.2"
 W, H = 1280, 720
 CONF_DIR = os.environ.get("REQUIEM_MODERN_CONF") or os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP)
 CONF = os.path.join(CONF_DIR, "launcher.json")
@@ -49,7 +50,13 @@ HRTF_INI = "[general]\nchannels=stereo\nstereo-mode=headphones\nstereo-encoding=
 RESOLUTIONS = [(640, 480), (800, 600), (1024, 768), (1280, 720), (1600, 900), (1440, 1080), (1920, 1080),
                (2560, 1080), (2560, 1440), (3440, 1440), (3840, 2160)]
 
-CHANGES = [("2.1.1", [
+CHANGES = [("2.1.2", [
+    "Fixed: on German Windows (and possibly other languages), INSTALL, REPAIR and PLAY did nothing when clicked. If something unexpected goes wrong, the launcher now says so instead of doing nothing.",
+    "Fixed: launcher text overlapped when Windows is set to larger text (125 %, 150 %...). The window now grows with that setting.",
+    "Fixed: stutter at frame rates that don't fit your screen, such as 120 fps at 180 Hz. Rates that fit (180, 90 and 60 at 180 Hz) are now locked to the screen, and the frame rate setting shows which ones fit. This is the setting to use with FreeSync and G-Sync too, in Borderless.",
+    "Fixed: with NVIDIA G-Sync on, the game crashed at start in Fullscreen (a fault in NVIDIA's driver). It now starts in Borderless instead.",
+    "New installs start at a frame rate that fits your screen instead of always 120. If you play at 120, check Settings, Display.",
+]), ("2.1.1", [
     "Fixed: with HD textures, characters with animated faces showed extra copies of their face on other parts of the body (side of the head, legs) when the face moved.",
     "Fixed: debris and other plain single-colour textures looked grainy with HD textures; they now stay plain, as in the original game.",
     "MAKE HD ART makes cleaner textures (no grain on smooth surfaces). If you made your HD art with 2.1.0, REMAKE HD ART (main menu) gives you the cleaner set; your current art keeps working meanwhile.",
@@ -180,7 +187,8 @@ def check_folder(folder):
     exe = os.path.join(folder, "D3D.exe")
     orig = exe + ".orig"
     if sha(orig if os.path.exists(orig) else exe) != GOG_D3D:
-        return "unknown", "This D3D.exe is not the GOG v1.2 version this mod is made for."
+        return "unknown", ("This D3D.exe is not GOG's original (GOG calls it version 1.3), so it can't be patched. If another mod changed it, "
+                          "reinstall the game or let GOG verify it.")
     installed = sha(os.path.join(folder, "ddraw.dll")) == DDC and os.path.exists(orig) and os.path.exists(os.path.join(folder, INI))
     return ("installed", "Modern setup installed.") if installed else ("ready", "Found the game. Not installed yet.")
 
@@ -508,23 +516,55 @@ def aspect_label(w, h):
     return "21:9" if 2.3 < w / h < 2.45 else aspect(w, h)   # 64:27 and 43:18 are both sold as 21:9
 
 
+def refreshes(fps):
+    """How many screen refreshes each frame stays up at this frame rate; 0 = it doesn't fit the screen (120 fps at
+    180 Hz: frames would stay up 1, 2, 1, 2... refreshes). Within 1: Windows reports e.g. 143 for a 144 Hz screen."""
+    k = max(1, round(DHZ / int(fps)))
+    return k if abs(DHZ / k - int(fps)) <= 1 else 0
+
+
+def gsync_on():
+    """NVIDIA G-Sync / G-Sync Compatible is switched on and usable on the main screen. NVIDIA's driver then crashes when
+    a DirectDraw game goes exclusive fullscreen (610.88: nvd3dum calls a callback ddraw.dll does not have; DDrawCompat
+    issues 65 and 333)."""
+    try:
+        q = ctypes.CDLL("nvapi64.dll").nvapi_QueryInterface
+        q.restype, q.argtypes = ctypes.c_void_p, [ctypes.c_uint32]
+        def fn(i, *a): return ctypes.CFUNCTYPE(ctypes.c_int, *a)(q(i))
+        d, v = ctypes.c_uint32(), (ctypes.c_uint32 * 6)(24 | 1 << 16)            # NV_GET_VRR_INFO version 1
+        return (fn(0x0150E828)() == 0 and fn(0x1E9D8A31, ctypes.c_void_p)(ctypes.byref(d)) == 0         # init, main screen
+                and fn(0xDF8FDA57, ctypes.c_uint32, ctypes.c_void_p)(d, v) == 0 and v[1] & 6 == 6)      # possible + requested
+    except (OSError, AttributeError, ValueError):   # no NVIDIA driver
+        return False
+
+
+def display_mode(s):
+    m = s.get("mode", "borderless")
+    return "borderless" if m == "exclusive" and gsync_on() else m
+
+
 def write_ini(folder, s):
     path = os.path.join(folder, INI)
     lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
-    managed = ("SupportedResolutions", "SupportedRefreshRates", "DisplayRefreshRate", "FpsLimiter", "VSync",
+    managed = ("SupportedResolutions", "SupportedRefreshRates", "DisplayRefreshRate", "FpsLimiter", "VSync", "PresentDelay",
                "Antialiasing", "TextureFilter", "DisplayFilter", "FullscreenMode")
     keep = [l for l in lines if not l.startswith(";") and not re.match(r"\s*(%s)\s*=" % "|".join(managed), l)]
+    mode, k = s.get("mode", "borderless"), 0 if s["fps"] == "unlimited" else refreshes(s["fps"])
+    if s["fps"] == "unlimited":
+        pace = ["VSync = off"]
+    elif k:                      # locked to the screen: every frame stays up k refreshes
+        pace = [f"VSync = on({k})"] if k > 1 else []
+    elif mode == "exclusive":    # show each frame at once: for AMD FreeSync (DDrawCompat author's settings, issue 617)
+        mode, pace = "exclusive(0)", ["VSync = off", f"FpsLimiter = flipstart({s['fps']})", "PresentDelay = off"]
+    else:
+        pace = ["VSync = off", f"FpsLimiter = flipend({s['fps']})"]
     out = [f"; DDrawCompat settings for D3D.exe, written by {APP} {VERSION}. Change them in {APP}.",
            f"Antialiasing = {s['aa']}", f"TextureFilter = {s['tex']}", f"DisplayFilter = {s['menu']}",
-           f"FullscreenMode = {s.get('mode', 'borderless')}",
+           f"FullscreenMode = {mode}",
            "SupportedResolutions = " + ", ".join(f"{w}x{h}" for w, h in RESOLUTIONS),
-           "SupportedRefreshRates = " + ("desktop" if s["fps"] == "unlimited" else s["fps"]),
+           "SupportedRefreshRates = " + (s["fps"] if s["fps"] != "unlimited" and not k else "desktop"),   # only rates the monitor lists work
            "DisplayRefreshRate = desktop"]   # never switch the monitor's rate: some go black at a non-desktop rate
-    if s["fps"] == "unlimited":
-        out.append("VSync = off")
-    elif int(s["fps"]) != DHZ:   # the game vsyncs to the desktop rate, so cap it with the limiter instead
-        out += ["VSync = off", f"FpsLimiter = flipend({s['fps']})"]
-    open(path, "w", encoding="utf-8").write("\n".join(out + keep) + "\n")
+    open(path, "w", encoding="utf-8").write("\n".join(out + pace + keep) + "\n")
 
 
 def write_mode(folder, res):
@@ -542,7 +582,7 @@ def write_mode(folder, res):
 
 
 def apply_settings(folder, s):
-    w, h = map(int, s["res"].split("x"))
+    w, h = map(int, s["res"].split("x")); s = dict(s, mode=display_mode(s))
     write_ini(folder, s)
     set_audio(folder, s.get("audio", "eax"))
     set_hd(folder, hd_sel(s))
@@ -597,7 +637,7 @@ def free_f10(folder):
 
 def game_running():
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq D3D.exe", "/FO", "CSV", "/NH"], capture_output=True,
-                         text=True, creationflags=0x08000000).stdout
+                         text=True, errors="replace", creationflags=0x08000000).stdout   # its message is in Windows' language
     k = ctypes.WinDLL("kernel32")
     for line in out.splitlines():
         try:
@@ -627,17 +667,30 @@ def desktop():
 DW, DH, RATES, DHZ = desktop()
 
 
+def frame_rates():
+    """The rates offered: the monitor's own plus the ones that fit it evenly (90 at 180 Hz). DDrawCompat's limiter stops
+    at 200, so a higher rate is only offered if it fits."""
+    r = {x for x in RATES if x == DHZ or abs(x - DHZ) > 1 and (x <= 200 or refreshes(x))} | {DHZ}
+    for k in (2, 3, 4):
+        n = round(DHZ / k)
+        if n >= 60 and not any(abs(n - x) <= 1 for x in r): r.add(n)
+    return sorted(r)
+
+
+def default_fps():
+    """The highest rate up to 180 (measured with the game) that fits the screen."""
+    return str(max((r for r in frame_rates() if r <= 180 and refreshes(r)), default=DHZ))
+
+
 def option_table():
     res = []
     for w, h in RESOLUTIONS[1:]:
         note = "your screen" if (w, h) == (DW, DH) else ("downscaled to your screen: sharper, slower" if w * h > DW * DH else "")
         res.append((f"{w}x{h}", f"{w} x {h}", aspect_label(w, h) + (f", {note}" if note else "")))
     fps = []
-    for r in RATES:
-        fps.append((str(r), f"{r} fps", {60: "Original. Jumps as designed.",
-                                         120: "Twice as smooth. Enemies as at 60; jumps about 3% lower (measured).",
-                                         180: "Very smooth. Enemies as at 60; jumps about 4% lower (measured)."}.get(
-                    r, "Enemies as at 60; jumps about 3-4% lower (estimated).")))
+    for r in frame_rates():
+        fps.append((str(r), f"{r} fps", f"Even on your {DHZ} Hz screen." if refreshes(r) else
+                    f"Uneven on your {DHZ} Hz screen: can stutter."))
     fps.append(("unlimited", "Unlimited", "Thousands of fps. Jumps about 5% lower. Heavy on the graphics card."))
     return [
         ("Display", "SCREEN", "res", "Resolution", res, f"{DW}x{DH}",
@@ -645,12 +698,13 @@ def option_table():
          "display, and the view is widened to match the screen shape.", ["Applies when the game starts", "Higher = slower"]),
         ("Display", "SCREEN", "mode", "Display mode", [
             ("borderless", "Borderless", "A screen-sized window: instant alt-tab, the game stays visible behind other windows, overlays and recorders work."),
-            ("exclusive", "Fullscreen", "Exclusive fullscreen: the game owns the screen. Alt-tab is slower; below your "
-                                        "refresh rate the picture may tear.")], "borderless",
+            ("exclusive", "Fullscreen", "Not used while G-Sync is on: NVIDIA's driver crashes in it. The game starts in "
+                                        "Borderless instead." if gsync_on() else "The game owns the screen. Slower alt-tab; may "
+                                        "tear at rates that don't fit your screen.")], "borderless",
          "How the game takes over the screen. Neither changes your monitor's resolution or refresh rate. "
          "(A movable window isn't available: the game's own windowed mode is a broken developer leftover.)",
          ["Applies when the game starts"]),
-        ("Display", "FRAME RATE", "fps", "Frame rate", fps, "120" if 120 in RATES else str(RATES[0]),
+        ("Display", "FRAME RATE", "fps", "Frame rate", fps, default_fps(),
          "How many frames per second the game runs at. The game clock and enemies behave the same at every rate; "
          "jumps get slightly lower as the rate rises (3-5%, measured).", ["Applies when the game starts"]),
         ("Display", "INTERFACE", "menures", "Menu resolution", [
@@ -773,9 +827,9 @@ GOLD, TEXT, DIM, PANEL = "#c9a24a", "#ece7dc", "#9c968c", "#e9e4d8"
 
 class App:
     def __init__(self):
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except OSError:
+        try:   # Windows enlarges the whole window at 125 %, 150 %..., with sharp text (-5: "unaware, GDI scaled")
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-5))
+        except AttributeError:   # before Windows 10 1703
             pass
         self.conf = load_conf()
         self.game = self.conf.get("game") or registry_game_folder()
@@ -788,7 +842,9 @@ class App:
         ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\RequiemModernLauncher")   # tells the game F10 works
         self.head_font = self.load_game_font()
         self.root = tk.Tk(); self.root.title(f"Requiem: Avenging Angel - {APP} {VERSION}"); self.root.resizable(False, False)
-        self.root.geometry(f"{W}x{H}+{max(0, (DW - W) // 2)}+{max(0, (DH - H) // 2)}")
+        self.root.report_callback_exception = self.unexpected
+        self.root.geometry(f"{W}x{H}+{max(0, (self.root.winfo_screenwidth() - W) // 2)}"
+                           f"+{max(0, (self.root.winfo_screenheight() - H) // 2)}")
         self.c = tk.Canvas(self.root, width=W, height=H, highlightthickness=0, bg="#0c0b0a"); self.c.pack()
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.page, self.sel, self.tab, self.row, self.msg = "main", 0, 0, 0, None
@@ -858,7 +914,8 @@ class App:
 
     # -- drawing
     def text(self, x, y, s, size=14, color=TEXT, anchor="nw", head=False, **kw):
-        return self.c.create_text(x, y, text=s, fill=color, anchor=anchor, font=(self.head_font if head else "Segoe UI", size), **kw)
+        px = -round(size * 4 / 3)   # pixels, not points: points grow with Windows' text size, the layout does not
+        return self.c.create_text(x, y, text=s, fill=color, anchor=anchor, font=(self.head_font if head else "Segoe UI", px), **kw)
 
     def hints(self, items):
         x = W - 48
@@ -1321,6 +1378,17 @@ class App:
         self.page, self.sel, self.row = page, 0, 0
         if page == "setup": self.state, self.state_msg = check_folder(self.game)
         self.draw()
+
+    def unexpected(self, kind, ex, tb):
+        """Any error not handled elsewhere (Tk would drop it: the exe has no console). Shown, and saved for a report."""
+        log = os.path.join(CONF_DIR, "error.log")
+        try:
+            os.makedirs(CONF_DIR, exist_ok=True)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(f"{APP} {VERSION} {time.strftime('%Y-%m-%d %H:%M:%S')}\n" + "".join(traceback.format_exception(kind, ex, tb)) + "\n")
+        except OSError:
+            pass
+        self.say("SOMETHING WENT WRONG", f"{kind.__name__}: {ex}  (Details: {log})")
 
     def say(self, title, text):
         self.msg = (title, text); self.draw()

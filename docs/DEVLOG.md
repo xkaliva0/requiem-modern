@@ -879,3 +879,45 @@ Lab folder: the development folder; `mod\`, `launcher\`, `menu\`, `hd\` and `tes
   2254, on/off alpha, speckled bars) counted as effects (16-bit single frame) and got Lanczos, which smeared the
   speckle into blotches. is_effect (hd_make and launcher) now excludes flag 0x80: AI like other surfaces (alpha kept
   binary). Real effects are all A4R4G4B4.
+
+### 2.1.2: frame rates that don't fit the screen (2026-12-27)
+- Player report: FreeSync 180 Hz screen, 120 fps limit stutters every second; 180 is perfect.
+- Measured (test copy, New Game cutscene, 180.0018 Hz, G-Sync off, 10 s each, QPC at D3DKMTSubmitPresentToHwQueue; frame time
+  mean +-sd, then share of frames held for a different number of refreshes than the one before, best-worst over 8
+  assumed screen phases): borderless flipend(120) 8.33 +-0.32 ms, 92-100%; exclusive flipend(120) 8.34 +-0.44, 98-100%;
+  180 vsync 5.58 +-0.46, 1-30%; borderless on(2) = 90 fps 11.10 +-0.44, 0-34%; exclusive(0) flipstart(120) 8.36 +-0.89
+  (one 38 ms frame, the first of the recording). The limiter is steady; 120 does not fit 180, so frames stay up 1, 2, 1, 2 refreshes.
+- DDrawCompat's author recommends exclusive(0) + VSync off + flipstart + PresentDelay off for VRR (issue 617);
+  borderless goes through DWM. VRR itself NOT tested here (G-Sync off): the player's confirmation is needed.
+- write_ini: a rate that fits (DHZ/k, within 1 Hz) = VSync on(k), no limiter; other rates in Fullscreen = the VRR setup;
+  borderless keeps flipend. SupportedRefreshRates must be a rate the monitor lists (90 gave no 3D): "desktop" for k.
+  FpsLimiter's maximum is 200: higher rates are offered only if they fit. Default = highest fitting rate up to 180.
+  launcher/test_fps.py checks these choices for 59-360 Hz screens.
+- Launcher output checked in game: borderless 90 and exclusive 120 write exactly the setups measured above; exclusive
+  on(2) = 90 fps: 11.16 +-1.12 ms, about 11 late frames in 10 s after the start (borderless on(2): none), one run.
+- build.bat excludes numpy and yaml: Pillow's and pefile's optional imports pulled them in once they were installed (+12 MB).
+- Rerun against the screen's real refreshes (D3DKMTWaitForVerticalBlankEvent), loaded save, 12 s each, G-Sync enabled in the
+  driver but NOT active (screen stayed at 180.0 Hz; the driver reports the monitor as not VRR capable). Time each frame is
+  on screen: 120 fps borderless (2.1.1) 8.33 +-2.75 ms, exclusive (2.1.1) 8.33 +-2.77, exclusive(0) (2.1.2) 8.34 +-2.78: every
+  frame more than 2 ms off. 90 fps borderless on(2) 11.11 +-0.03 and exclusive on(2) 11.11 +-0.24: none off by 2 ms
+  more than once. The late frames noted above for exclusive 90 were not on screen; that was estimated from present times.
+- Rerun with G-Sync really active on the desktop (MSI 180 Hz screen, Adaptive-Sync switched on in its menu; RTX 3070, 610.88):
+  borderless never engages it, the screen stays at 180.0 Hz. Time on screen: 120 fps 8.33 +-2.72 ms, every frame uneven;
+  180 fps 5.56 +-0.03; 90 fps on(2) 11.11 +-0.03; borderless flipstart + PresentDelay off is no better than flipend.
+- Exclusive fullscreen with G-Sync on crashes at start, 4 of 4 runs (one without the measuring DLL), 2.1.1 and first 2.1.2 settings alike: nvd3dum.dll+0x1580bf1 calls
+  a null callback ([device+0x10a4]) from its Present. DDrawCompat's author knows it (issues 65, 333) and thought NVIDIA had
+  fixed it in 2023. Launcher: gsync_on() (nvapi VRR info, possible + requested) makes display_mode() fall back to borderless.
+- exclusive(0) + flipstart for rates that don't fit is kept for AMD FreeSync; NOT tested on one.
+- Final check, G-Sync on, shipping DLL: Fullscreen + 90 fps through display_mode() starts in borderless and runs at 90.0 fps.
+
+### 2.1.2: GitHub issues 1 and 2 (2026-12-28)
+- Issue 1, "INSTALL does literally nothing": not the game version. GOG's only build is labelled 1.3 (2016, 1449581489) and its
+  D3D.exe, ddraw.dll and ReqArtD3.* have the checksums this mod calls v1.2. game_running() read tasklist's answer as ANSI
+  text; on German Windows "ausgeführt" (cp850 0x81) does not decode in cp1252, so it raised, outside any error message,
+  and Tk drops callback errors in a windowed exe. INSTALL, REPAIR and PLAY all start with that check. Reproduced with the
+  published 2.1.1 code. Fix: errors="replace"; report_callback_exception shows any unexpected error and appends it to
+  error.log next to launcher.json. NOT confirmed: which language the four reporters use.
+- Issue 2, overlapping text: Windows text scaling (150 %) enlarged fonts given in points, not the pixel layout. Fonts are now
+  in pixels and the process is "DPI unaware, GDI scaled", so Windows enlarges the whole window with sharp text.
+- launcher/test_launcher.py covers both (hidden window; 4 checks fail on 2.1.1). INSTALL, REPAIR and RESTORE also run
+  through the buttons on a throwaway folder with a German tasklist answer.

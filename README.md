@@ -1,6 +1,6 @@
 # Requiem Modern
 
-A launcher and set of fixes that make **Requiem: Avenging Angel** (1999, Cyclone Studios / 3DO; GOG version 1.2)
+A launcher and set of fixes that make **Requiem: Avenging Angel** (1999, Cyclone Studios / 3DO; GOG's version, which GOG Galaxy shows as 1.3)
 run properly on Windows 10/11: any resolution and frame rate, widescreen, menus at full resolution, borderless
 alt-tab, EAX audio through DSOAL, the game's own options and key bindings in the launcher, and F10 to change them
 while playing. Optional HD art (AI-upscaled textures, HUD icons and menu art) is made by the launcher on your own

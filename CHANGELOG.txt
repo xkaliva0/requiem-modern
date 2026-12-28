@@ -1,6 +1,13 @@
 Requiem Modern - changelog
 ==========================
 
+2.1.2
+  - Fixed: on German Windows (and possibly other languages), INSTALL, REPAIR and PLAY did nothing when clicked. If something unexpected goes wrong, the launcher now says so instead of doing nothing.
+  - Fixed: launcher text overlapped when Windows is set to larger text (125 %, 150 %...). The window now grows with that setting.
+  - Fixed: stutter at frame rates that don't fit your screen, such as 120 fps at 180 Hz. Rates that fit (180, 90 and 60 at 180 Hz) are now locked to the screen, and the frame rate setting shows which ones fit. This is the setting to use with FreeSync and G-Sync too, in Borderless.
+  - Fixed: with NVIDIA G-Sync on, the game crashed at start in Fullscreen (a fault in NVIDIA's driver). It now starts in Borderless instead.
+  - New installs start at a frame rate that fits your screen instead of always 120. If you play at 120, check Settings, Display.
+
 2.1.1
   - Fixed: with HD textures, characters with animated faces showed extra copies of their face on other parts of the body (side of the head, legs) when the face moved.
   - Fixed: debris and other plain single-colour textures looked grainy with HD textures; they now stay plain, as in the original game.
