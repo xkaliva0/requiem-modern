@@ -324,6 +324,22 @@ static void __attribute__((fastcall)) mycur(POINT *p) {
     p->y = y < 0 ? 0 : y > 479 ? 479 : y;
 }
 
+/* Dragging a slider or scroll bar locks the mouse inside its track: ClipCursor with the widget's 640x480 rectangle
+ * (0x4cda07, 0x4cfc0e). At the menu scale that is the wrong part of the screen, and the thumb stops part of the way
+ * (GitHub issue 4). Same rectangle in screen pixels, the exact inverse of mycur / mymsg. */
+static BOOL WINAPI myclip(const RECT *r) {
+    RECT w, c;
+    if (!r || !in2d() || !GetWindowRect(*(HWND *)0x5C6F6C, &w)) return ClipCursor(r);
+    SetRect(&c, w.left + (LONG)ceilf(OX + r->left * S), w.top + (LONG)ceilf(OY + r->top * S),
+            w.left + (LONG)ceilf(OX + r->right * S), w.top + (LONG)ceilf(OY + r->bottom * S));
+    return ClipCursor(&c);
+}
+static int redirect_import(DWORD at, DWORD iat, void *fn) {   /* FF15 [iat] at `at` -> call fn */
+    if (*(WORD *)at != 0x15FF || *(DWORD *)(at + 2) != iat) { LOG("call at %08lx: unexpected bytes\n", at); return 0; }
+    BYTE b[6] = {0xE8, 0, 0, 0, 0, 0x90}; rel32(b + 1, at + 5, (DWORD)fn);
+    return patch(at, b, 6);
+}
+
 /* The front end's message handler 0x4d99a0 (MSG by value, ret 0x1c) takes the mouse position from msg.pt
  * relative to the window (mouse move, clicks): map it back to 640x480 before it sees it. */
 typedef struct { DWORD hwnd, message, wparam, lparam, time; LONG x, y; } MSG7;
@@ -652,6 +668,8 @@ static void install(void) {
     redirect_call(0x4D9838, 0x4D99A0, mymsg);                 /* menu mouse: message positions */
     redirect_call(0x4DA261, 0x4D99A0, mymsg);                 /* and in the two modal loops (quit / yes-no dialogs) */
     redirect_call(0x4DA6A6, 0x4D99A0, mymsg);
+    redirect_import(0x4CDA07, 0x51F25C, myclip);              /* scroll bars and sliders: mouse kept in the track */
+    redirect_import(0x4CFC0E, 0x51F25C, myclip);
     on = 1;
     LOG("hooks installed\n");
 }

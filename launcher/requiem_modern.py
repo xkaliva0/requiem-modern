@@ -29,7 +29,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageTk
 import game_cfg
 import patch_d3d
 
-APP, VERSION = "Requiem Modern", "2.1.2"
+APP, VERSION = "Requiem Modern", "2.1.3"
 W, H = 1280, 720
 CONF_DIR = os.environ.get("REQUIEM_MODERN_CONF") or os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP)
 CONF = os.path.join(CONF_DIR, "launcher.json")
@@ -50,7 +50,11 @@ HRTF_INI = "[general]\nchannels=stereo\nstereo-mode=headphones\nstereo-encoding=
 RESOLUTIONS = [(640, 480), (800, 600), (1024, 768), (1280, 720), (1600, 900), (1440, 1080), (1920, 1080),
                (2560, 1080), (2560, 1440), (3440, 1440), (3840, 2160)]
 
-CHANGES = [("2.1.2", [
+CHANGES = [("2.1.3", [
+    "Fixed: the game could stop at start with \"Not enough memory\", on some starts and not on others, however much memory the PC has.",
+    "Fixed: in the game's own menus, sliders and scroll bars stopped part of the way (for example the key list in Controls ended at Sniper Rifle).",
+    "Fixed: in the launcher, the \"changes not applied\" line overlapped the Apply button.",
+]), ("2.1.2", [
     "Fixed: on German Windows (and possibly other languages), INSTALL, REPAIR and PLAY did nothing when clicked. If something unexpected goes wrong, the launcher now says so instead of doing nothing.",
     "Fixed: launcher text overlapped when Windows is set to larger text (125 %, 150 %...). The window now grows with that setting.",
     "Fixed: stutter at frame rates that don't fit your screen, such as 120 fps at 180 Hz. Rates that fit (180, 90 and 60 at 180 Hz) are now locked to the screen, and the frame rate setting shows which ones fit. This is the setting to use with FreeSync and G-Sync too, in Borderless.",
@@ -1092,7 +1096,7 @@ class App:
         else:
             self.draw_option_rows()
         if self.dirty():   # Apply / Discard, bottom left
-            self.text(64, H - 74, f"{len(self.changed())} CHANGE{'S' if len(self.changed()) > 1 else ''} NOT APPLIED", 11, GOLD)
+            self.text(64, H - 84, f"{len(self.changed())} CHANGE{'S' if len(self.changed()) > 1 else ''} NOT APPLIED", 11, GOLD)
             x = 64
             for label, kind in (("APPLY", "apply"), ("DISCARD", "discard")):
                 t = self.text(x + 14, H - 52, label, 13, "#1a1712" if kind == "apply" else TEXT, head=True); bb = self.c.bbox(t)

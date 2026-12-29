@@ -1,6 +1,11 @@
 Requiem Modern - changelog
 ==========================
 
+2.1.3
+  - Fixed: the game could stop at start with "Not enough memory", on some starts and not on others, however much memory the PC has.
+  - Fixed: in the game's own menus, sliders and scroll bars stopped part of the way (for example the key list in Controls ended at Sniper Rifle).
+  - Fixed: in the launcher, the "changes not applied" line overlapped the Apply button.
+
 2.1.2
   - Fixed: on German Windows (and possibly other languages), INSTALL, REPAIR and PLAY did nothing when clicked. If something unexpected goes wrong, the launcher now says so instead of doing nothing.
   - Fixed: launcher text overlapped when Windows is set to larger text (125 %, 150 %...). The window now grows with that setting.

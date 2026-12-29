@@ -456,6 +456,32 @@ PATCHES.append((0x446288, struct.pack("<I", 0x6852B40), struct.pack("<I", 0x6000
 for _a in (0x4461B1, 0x446232, 0x4463ED):
     PATCHES.append((_a, struct.pack("<I", -0x852B40 & 0xFFFFFFFF), struct.pack("<I", -_ARENA & 0xFFFFFFFF), f"game memory arena 128 MB (-size at {_a:#x})"))
 
+# That fixed range can already be taken when the game asks for it (a driver's or library's heap; it differs from start to
+# start), and then VirtualAlloc fails: "Not enough memory" and exit (GitHub issue 3; 8.3 MB collided rarely, 128 MB more
+# often). So the range is part of the exe image instead: a zero-filled section from the end of the image to the arena's
+# end (sections must be contiguous), which Windows maps when it creates the process, before any DLL. The game's two
+# VirtualAlloc calls (0x5000000, 0x1D4C0 bytes, and 0x6000000) go to a stub that returns the address asked for.
+# VirtualFree at exit then fails on image memory; its result is not checked.
+_ARENA_END, _ARENA_STUB = 0x6000000 + _ARENA, 0x51E830   # stub: free .text between the --trace cave and _DECAY
+_stub = b"\x8b\x44\x24\x04" b"\xc2\x10\x00"            # mov eax, [esp+4]; ret 16
+assert _ARENA_STUB + len(_stub) <= _DECAY
+PATCHES += [(_ARENA_STUB, bytes(len(_stub)), _stub, "game memory arena: already ours (code)"),
+            (0x446252, bytes.fromhex("8b1d00f15100"), b"\xbb" + struct.pack("<I", _ARENA_STUB) + b"\x90",
+             "game memory arena: part of the exe image")]
+
+
+def add_arena_section(data):
+    """Append the section header for the arena range to the PE headers in data (no bytes are added to the file)."""
+    nt = struct.unpack_from("<I", data, 0x3C)[0]
+    count, opt = struct.unpack_from("<H", data, nt + 6)[0], struct.unpack_from("<H", data, nt + 20)[0]
+    base, size = struct.unpack_from("<I", data, nt + 52)[0], struct.unpack_from("<I", data, nt + 80)[0]   # ImageBase, SizeOfImage
+    at = nt + 24 + opt + 40 * count
+    if any(data[at:at + 40]) or at + 40 > struct.unpack_from("<I", data, nt + 84)[0]:
+        sys.exit("no room for the memory section in D3D.exe, nothing written")
+    struct.pack_into("<8s6I2HI", data, at, b".arena", _ARENA_END - base - size, size, 0, 0, 0, 0, 0, 0, 0xC0000080)
+    struct.pack_into("<H", data, nt + 6, count + 1); struct.pack_into("<I", data, nt + 80, _ARENA_END - base)
+    print("patched: game memory arena: section added")
+
 
 def aspect_patches(aspect):
     # The camera's view window is x -100..100, y -75..75 (4:3); projection scales are 1/width and 1/height
@@ -607,6 +633,7 @@ def build(exe, aspect="4:3", hud=0, trace=False):
     apply(data, pe, PATCHES + aspect_patches(w / h) + (trace_patches() if trace else gen_patches())
           + (hud_patches(hud)[0] if hud else []))
     pe.close()
+    add_arena_section(data)
     open(exe, "wb").write(data)
 
 

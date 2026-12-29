@@ -921,3 +921,16 @@ Lab folder: the development folder; `mod\`, `launcher\`, `menu\`, `hd\` and `tes
   in pixels and the process is "DPI unaware, GDI scaled", so Windows enlarges the whole window with sharp text.
 - launcher/test_launcher.py covers both (hidden window; 4 checks fail on 2.1.1). INSTALL, REPAIR and RESTORE also run
   through the buttons on a throwaway folder with a German tasklist answer.
+
+### 2.1.3: GitHub issues 3, 4 and the rest of 2 (2026-12-29)
+- Issue 3, "Not enough memory" at start (worked once, then not): 0x446250 needs VirtualAlloc at the fixed 0x6000000 (and
+  0x1D4C0 bytes at 0x5000000). The mod had grown that block from 8.3 to 128 MB for HD skins, so anything already in
+  0x6000000-0xE000000 stops the game. Reproduced: 1 MB put at 0x7000000 in the suspended 2.1.2 process gives the same box.
+  Fix: a zero-filled section ".arena" (0x6C7000-0xE000000) in the exe headers makes the range part of the image, mapped before
+  any DLL; the two VirtualAlloc calls go to a stub that returns the address asked for (0x51E830). mod/test_arena.py checks it on
+  a suspended process. In an HD level: 1045 MB of address space free (1133 before), largest piece 550 MB (639).
+- Issue 4, scrolling in Controls stops: dragging a slider or scroll bar calls ClipCursor with the widget's 640x480 rectangle
+  (0x4cda07, 0x4cfc0e), wrong at the menu scale. RequiemMenu.dll maps it (myclip). In game at 1080p: the mouse stopped at menu
+  y 82 of 180 in 2.1.2, reaches 180 now; the list ends at Talk/Activate. The sensitivity slider moves freely too.
+- Issue 2 leftover: the "changes not applied" line overlapped the Apply button by a few pixels; moved up, checked in
+  test_launcher.py.
