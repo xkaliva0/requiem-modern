@@ -69,6 +69,7 @@ PATCHES += [
 ]
 
 HUD_RECT = 0x6BF3C0   # .data slack: scaled dst rect (int l, t, r, b)
+HUD_TOPLEFT = 0x6BF700  # .data slack no other patch uses; set by RequiemMenu.dll while the power menu draws: all its slots grow from the top left corner
 HUD_CAVE = 0x51EA00   # between the --trace cave (ends 0x51e826) and the enter-3D cave (0x51ef00)
 
 
@@ -108,6 +109,7 @@ def hud_patches(design_h):
         b"\x89\xcf", b"\x29\xc7",                       # mov edi, ecx ; sub edi, eax      ; w
         b"\x8d\x34\x3f", b"\x39\xde", ("jg8", "done"),  # lea esi,[edi+edi] ; cmp esi, ebx ; 2w > D -> leave
         b"\x0f\xaf\xfd", b"\xc1\xff\x08",               # imul edi, ebp ; sar edi, 8        ; w' = w*S
+        b"\x83\x3d" + struct.pack("<I", HUD_TOPLEFT) + b"\x00", ("jne8", "left"),   # cmp dword [HUD_TOPLEFT], 0
         b"\x8d\x34\x08",                                # lea esi, [eax+ecx]                ; c2 = lo+hi
         b"\x8d\x14\x76", b"\x29\xda", b"\x29\xda",      # lea edx,[esi+esi*2] ; sub edx,ebx x2 ; 3c2 - 2D
         ("jl8", "left"),
@@ -156,7 +158,7 @@ def hud_patches(design_h):
                 t = t if isinstance(t, int) else pc
                 if op == "call": enc = b"\xe8" + struct.pack("<i", t - (pc + 5))
                 elif op == "jmp": enc = b"\xe9" + struct.pack("<i", t - (pc + 5))
-                else: enc = bytes([{"jg8": 0x7F, "jl8": 0x7C}[op], (t - (pc + 2)) & 0xFF])
+                else: enc = bytes([{"jg8": 0x7F, "jl8": 0x7C, "jne8": 0x75}[op], (t - (pc + 2)) & 0xFF])
                 out += enc; pc += len(enc); continue
             out += it; pc += len(it)
         return bytes(out)

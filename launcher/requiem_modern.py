@@ -29,7 +29,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageTk
 import game_cfg
 import patch_d3d
 
-APP, VERSION = "Requiem Modern", "2.1.3"
+APP, VERSION = "Requiem Modern", "2.1.4"
 W, H = 1280, 720
 CONF_DIR = os.environ.get("REQUIEM_MODERN_CONF") or os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP)
 CONF = os.path.join(CONF_DIR, "launcher.json")
@@ -50,7 +50,12 @@ HRTF_INI = "[general]\nchannels=stereo\nstereo-mode=headphones\nstereo-encoding=
 RESOLUTIONS = [(640, 480), (800, 600), (1024, 768), (1280, 720), (1600, 900), (1440, 1080), (1920, 1080),
                (2560, 1080), (2560, 1440), (3440, 1440), (3840, 2160)]
 
-CHANGES = [("2.1.3", [
+CHANGES = [("2.1.4", [
+    "Fixed: in the powers menu at high resolutions, the red selection frame and the mouse pointer now match the icons.",
+    "Fixed: item names, messages and dialogue text now grow with the HUD size setting and sit next to the scaled icons.",
+    "The crosshair now grows with the HUD size setting too.",
+    "Fixed: the launcher's key list can be scrolled with the mouse wheel and by dragging or clicking its scroll bar.",
+]), ("2.1.3", [
     "Fixed: the game could stop at start with \"Not enough memory\", on some starts and not on others, however much memory the PC has.",
     "Fixed: in the game's own menus, sliders and scroll bars stopped part of the way (for example the key list in Controls ended at Sniper Rifle).",
     "Fixed: in the launcher, the \"changes not applied\" line overlapped the Apply button.",
@@ -839,7 +844,7 @@ class App:
         self.game = self.conf.get("game") or registry_game_folder()
         self.read_game_options()
         self.pending = dict(self.conf["settings"])   # edited on the settings page; Apply installs them
-        self.keys_row = self.keys_top = 0; self.capture = False
+        self.keys_row = self.keys_top = 0; self.capture = False; self.grab = None
         self.ingame, self.game_proc, self.f10_event = False, None, None
         self.avail = art_avail()   # HD options only once MAKE HD ART has made the art
         self.making = None
@@ -859,6 +864,8 @@ class App:
         self.c.bind("<Button-1>", lambda e: self.on_click(e, +1, 1)); self.c.bind("<Button-3>", lambda e: self.on_click(e, -1, 3))
         self.c.bind("<Button-2>", lambda e: self.on_click(e, +1, 2))
         self.c.bind("<Motion>", self.on_move)
+        self.root.bind("<MouseWheel>", lambda e: self.keys_scroll(self.keys_top - (3 if e.delta > 0 else -3)))
+        self.c.bind("<B1-Motion>", self.on_drag); self.c.bind("<ButtonRelease-1>", lambda e: setattr(self, "grab", None))
         self.state, self.state_msg = check_folder(self.game)
         if self.state == "missing" or "game" not in self.conf:
             self.page = "setup"
@@ -1224,6 +1231,9 @@ class App:
                     if self.tab_rows()[i][4] is None: self.goto_keys()
                     else: self.change(step)
                 elif kind == "key": self.keys_row = i; self.capture = True; self.draw()
+                elif kind == "bar" and step > 0:
+                    top, size = self.keys_thumb(); self.grab = e.y - top if top <= e.y <= top + size else size / 2
+                    self.on_drag(e)
                 elif kind == "apply": self.apply()
                 elif kind == "discard": self.discard()
                 return
@@ -1323,13 +1333,29 @@ class App:
         if not self.game_opts: return
         self.page, self.capture = "keys", False; self.draw()
 
+    KEYS_VIS, KEYS_H = 12, 12 * 44   # rows shown, and their height: the scroll bar's track
+
+    def keys_thumb(self):
+        n = len(game_cfg.ACTIONS)
+        return 86 + self.keys_top * self.KEYS_H / n, self.KEYS_VIS * self.KEYS_H / n   # top, height
+
+    def keys_scroll(self, top):
+        """Mouse wheel / scroll bar: show the list from row `top`; the selected row stays inside what is shown."""
+        if self.page != "keys" or self.capture or self.msg: return
+        top = max(0, min(top, len(game_cfg.ACTIONS) - self.KEYS_VIS))
+        if top != self.keys_top:
+            self.keys_top = top; self.keys_row = max(top, min(self.keys_row, top + self.KEYS_VIS - 1)); self.draw()
+
+    def on_drag(self, e):
+        if self.grab is not None: self.keys_scroll(round((e.y - self.grab - 86) * len(game_cfg.ACTIONS) / self.KEYS_H))
+
     def draw_keys(self):
         self.c.create_image(0, 0, image=self.background("settings", "Splash06/splash06.BMP", 0.8), anchor="nw")
         self.text(48, 26, "KEY BINDINGS", 18, TEXT, head=True)
         self.text(W - 48, 26, "CONTROLS", 15, DIM, "ne", head=True)
         self.c.create_line(48, 68, W - 48, 68, fill="#3a352d")
         b = game_cfg.bindings(self.pending["g_keys"]); applied = game_cfg.bindings(self.conf["settings"]["g_keys"])
-        n, vis = len(game_cfg.ACTIONS), 12
+        n, vis = len(game_cfg.ACTIONS), self.KEYS_VIS
         self.keys_row = max(0, min(self.keys_row, n - 1))
         self.keys_top = max(0, min(self.keys_top, n - vis))
         if self.keys_row < self.keys_top: self.keys_top = self.keys_row
@@ -1345,7 +1371,10 @@ class App:
             if sel and self.capture: keys = "Press a key or mouse button...  (Esc cancels)"
             self.text(880, y + 19, keys, 12, GOLD if (changed and not sel) or (sel and self.capture) else col, "e")
             self.hits.append(((56, y, 900, y + 38), ("key", a))); y += 44
-        self.c.create_rectangle(912, 86 + self.keys_top * 44 * vis // n, 916, 86 + (self.keys_top + vis) * 44 * vis // n, fill=GOLD, outline="")
+        top, size = self.keys_thumb()
+        self.c.create_rectangle(910, 86, 920, 86 + self.KEYS_H, fill="#1a1712", outline="")
+        self.c.create_rectangle(910, top, 920, top + size, fill=GOLD, outline="")
+        self.hits.append(((902, 86, 928, 86 + self.KEYS_H), ("bar", 0)))
         self.text(940, 96, "Choose an action and press the key you want for it. A key does one thing, so it leaves "
                            "the action it had. Delete clears an action's keys. Escape and a few other keys are reserved "
                            "by the game.", 11, "#d8d2c6", width=300)

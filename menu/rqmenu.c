@@ -616,6 +616,141 @@ static void hook_gen(void) {
     LOG("HD generated textures: %s\n", oScroll && oRipple && oScrollRipple ? "on" : "FAILED");
 }
 
+/* ---------------------------------------------------------------- HUD scale: what is not drawn as a widget quad */
+/* patch_d3d's HUD cave scales the HUD's textured quads. The power menu's selection and mouse, the texts (pickups,
+ * power names, dialogue) and the crosshair take other paths, at 640x480 sizes and positions (GitHub issue 5). They get
+ * the cave's scale here: S256 = screen height * 256 / design height, never below 256 (HUD size Off: no cave, no hooks). */
+#define SCRW (*(int *)0x5C6FBC)
+#define SCRH (*(int *)0x5C6FC0)
+#define TOPLEFT (*(volatile int *)0x6BF700)   /* cave: scale every quad from the top left corner */
+static int hud256(void) {
+    int d = *(int *)0x51EA0C, s = d > 0 ? (int)((unsigned)SCRH * 256u / d) : 256;
+    return s < 256 ? 256 : s;
+}
+static LONG hsc(LONG v) { return (LONG)((v * hud256()) >> 8); }
+static LONG hup(LONG v) { return (LONG)((v * hud256() + 255) >> 8); }   /* rounded up: hdn(hup(v)) == v */
+static LONG hdn(LONG v) { return (LONG)(v * 256 / hud256()); }
+static int pen(void) { return (hud256() + 128) >> 8; }
+
+typedef void(__attribute__((fastcall)) *line_t)(int, int, int, int, int);
+#define LINE ((line_t)0x4581D0)   /* x1, y1, x2, y2, colour */
+static void brush(int x1, int y1, int x2, int y2, int col) {   /* the line of a pen() x pen() square */
+    int t = pen(), i;
+    if (y1 == y2) { for (i = 0; i < t; i++) LINE(min(x1, x2), y1 + i, max(x1, x2) + t - 1, y1 + i, col); return; }
+    if (x1 == x2) { for (i = 0; i < t; i++) LINE(x1 + i, min(y1, y2), x1 + i, max(y1, y2) + t - 1, col); return; }
+    int o = (x2 > x1) == (y2 > y1) ? 0 : t - 1;
+    for (i = 0; i < t; i++) LINE(x1 + i, y1, x2 + i, y2, col);
+    for (i = 0; i < t; i++) if (i || o) LINE(x1 + o, y1 + i, x2 + o, y2 + i, col);
+}
+static void around(int cx, int cy, int x1, int y1, int x2, int y2, int col) {   /* sizes grow round (cx, cy) */
+    brush(cx + hsc(x1 - cx), cy + hsc(y1 - cy), cx + hsc(x2 - cx), cy + hsc(y2 - cy), col);
+}
+static void __attribute__((fastcall)) crossline(int x1, int y1, int x2, int y2, int col) {
+    int *v = (int *)0x57AE04;   /* the view's left, right, bottom, top; its middle as at 0x447d30 */
+    around(v[0] + ((v[1] - v[0]) >> 1), v[3] + ((v[2] - v[3]) >> 1), x1, y1, x2, y2, col);
+}
+static POINT curp;
+static void __attribute__((fastcall)) curline(int x1, int y1, int x2, int y2, int col) { around(curp.x, curp.y, x1, y1, x2, y2, col); }
+static void WINAPI outline(int l, int t, int r1, int b1) {   /* 0x434fd0's red frame, pen() thick */
+    for (int i = pen() - 1; i >= 0; i--) {
+        int x0 = l + 1 + i, y0 = t + 1 + i, x1 = r1 + 1 - i, y1 = b1 + 1 - i;
+        LINE(x0 - 1, y0, x1, y0, 0xF9); LINE(x1, y0, x1, y1, 0xF9); LINE(x1, y1, x0, y1, 0xF9); LINE(x0, y1, x0, y0, 0xF9);
+    }
+}
+static void WINAPI powerbox(int l, int t, int size) { l = hsc(l); t = hsc(t); size = hsc(size); outline(l, t, l + size - 1, t + size - 1); }
+
+/* The power menu keeps its own 640x480 numbers (slots, hit test); the mouse moves in screen pixels. */
+static int powermenu(void) { TOPLEFT = 1; int r = ((int (*)(void))0x434B10)(); TOPLEFT = 0; return r; }
+static BOOL WINAPI menu_getpos(POINT *p) { BOOL r = GetCursorPos(p); p->x = hdn(p->x); p->y = hdn(p->y); return r; }
+static BOOL WINAPI menu_setpos(int x, int y) { return SetCursorPos(hup(x), hup(y)); }
+static BOOL WINAPI menu_drawpos(POINT *p) { BOOL r = GetCursorPos(p); curp = *p; return r; }
+static BOOL WINAPI menu_clip(const RECT *r) {
+    RECT c;
+    if (!r) return ClipCursor(r);
+    SetRect(&c, hup(r->left), hup(r->top), hup(r->right), hup(r->bottom));
+    return ClipCursor(&c);
+}
+
+/* The three text boxes (HUD +0xd0 dialogue, +0xd4 messages, +0xd8 item names): surfaces of the scaled size, text drawn
+ * into them through a world transform, so it is sharp, and copied 1:1 to the scaled place. */
+typedef void *(__attribute__((thiscall)) *ctor_t)(BYTE *, int, int, int, int);
+static int making_text;
+static void *__attribute__((thiscall)) text_ctor(BYTE *w, int x, int y, int a, int b) {
+    making_text = 1; void *r = ((ctor_t)0x4C9D40)(w, x, y, a, b); making_text = 0;
+    return r;
+}
+static HRESULT WINAPI create3d(DWORD *desc, void **psurf) {   /* blank image, 3D side (0x4ca11b) */
+    void *dd = ((void *(*)(void))0x4D0050)();
+    int lw = desc[3], lh = desc[2], big = making_text && hud256() > 256;
+    if (big) { desc[3] = hsc(lw); desc[2] = hsc(lh); }
+    HRESULT hr = ((HRESULT(WINAPI *)(void *, void *, void **, void *))(*(void ***)dd)[6])(dd, desc, psurf, 0);
+    if (hr == 0) { if (big) reg(*psurf, lw, lh, desc[3], desc[2]); else unreg(*psurf); }
+    desc[3] = lw; desc[2] = lh;
+    return hr;
+}
+static HD *hudtext(BYTE *w) {   /* w = one of the three, with a scaled surface? */
+    BYTE *h = *(BYTE **)0x5C7F3C;
+    if (*(int *)0x658D20 != 2 || !h || !w || (w != *(BYTE **)(h + 0xD0) && w != *(BYTE **)(h + 0xD4) && w != *(BYTE **)(h + 0xD8))) return 0;
+    return find(*(void **)(w + 0xFC));
+}
+typedef int(__attribute__((thiscall)) *text_t)(BYTE *, const char *, int, int, int, int, int, int, int);
+static text_t oText;
+static HD *texting;
+static int __attribute__((thiscall)) mytext(BYTE *w, const char *s, int r, int g, int b, int font, int x, int y, int f) {
+    texting = hudtext(w); int n = oText(w, s, r, g, b, font, x, y, f); texting = 0;
+    return n;
+}
+static int WINAPI text_extra(HDC dc, int n) {   /* the text's DC is ready */
+    if (texting) {
+        XFORM x = {(float)texting->pw / texting->lw, 0, 0, (float)texting->ph / texting->lh, 0, 0};
+        SetGraphicsMode(dc, GM_ADVANCED); SetWorldTransform(dc, &x);
+    }
+    return SetTextCharacterExtra(dc, n);
+}
+typedef int(__attribute__((thiscall)) *draw_t)(BYTE *, int, int, int, RECT *);
+static draw_t oDraw;
+static int __attribute__((thiscall)) mydraw(BYTE *w, int a, int b, int c, RECT *r) {
+    HD *e = hudtext(w);
+    if (!e) return oDraw(w, a, b, c, r);
+    int x = hsc(r->left), y = hsc(r->top);
+    if (w == *(BYTE **)(*(BYTE **)0x5C7F3C + 0xD0)) y = SCRH - hsc(480 - r->top);   /* dialogue: from the bottom */
+    RECT D = {x, y, x + e->pw, y + e->ph}, scr = {0, 0, SCRW, SCRH}, C, s;
+    void *back = *(void **)0x6B9F70;
+    if (!back || !IntersectRect(&C, &D, &scr)) return 1;
+    SetRect(&s, C.left - x, C.top - y, C.right - x, C.bottom - y);
+    ((Blt_t)(*(void ***)back)[5])(back, &C, e->s, &s, 0x1008000, 0);   /* WAIT | KEYSRC */
+    return 1;
+}
+
+static void hook_hud(void) {
+    static const DWORD cross[] = {0x447D87, 0x447D97, 0x447E56, 0x447E84, 0x447EB6, 0x447EE6, 0x447F07, 0x447F39, 0x447F65, 0x447F82,
+                                  0x447F9D, 0x447FBB, 0x447FD3, 0x447FEE, 0x44800C, 0x448024},
+                       cur[] = {0x434F53, 0x434F67, 0x434F7A, 0x434F92, 0x434FA7, 0x434FB7};
+    if (*(BYTE *)0x51EA00 != 0x60 || *(BYTE *)0x51EA0B != 0xB9) { LOG("HUD scale off\n"); return; }
+    if (!same(0x434E78, "68f9000000578bd7") || !same(0x434FDC, "8bf98bf24746") || !same(0x4CA11B, "e8305f00008b0881c6fc0000006a00565350ff5118")
+        || !same(0x4CA570, "83ec10538bd9") || !same(0x4CA6E0, "83ec2053568bf1")) return;
+    int ok = 1;
+    for (int i = 0; i < 16; i++) ok &= redirect_call(cross[i], 0x4581D0, crossline);
+    for (int i = 0; i < 6; i++) ok &= redirect_call(cur[i], 0x4581D0, curline);
+    ok &= redirect_call(0x45C3A1, 0x434B10, powermenu) & redirect_call(0x45C4D5, 0x434B10, powermenu);
+    ok &= redirect_import(0x43456E, 0x51F268, menu_getpos) & redirect_import(0x434EFC, 0x51F268, menu_drawpos)
+        & redirect_import(0x434923, 0x51F264, menu_setpos) & redirect_import(0x43454C, 0x51F25C, menu_clip);
+    BYTE p[13] = {0x55, 0x51, 0x50, 0xE8, 0, 0, 0, 0, 0xE9, 0, 0, 0, 0};   /* selected power: eax = l, ecx = t, ebp = size */
+    rel32(p + 4, 0x434E78 + 8, (DWORD)powerbox); rel32(p + 9, 0x434E78 + 13, 0x434EC1);
+    ok &= patch(0x434E78, p, 13);
+    BYTE o[14] = {0x55, 0x53, 0x52, 0x51, 0xE8, 0, 0, 0, 0, 0xE9, 0, 0, 0, 0};   /* active HUD slot, already scaled */
+    rel32(o + 5, 0x434FDC + 9, (DWORD)outline); rel32(o + 10, 0x434FDC + 14, 0x435025);
+    ok &= patch(0x434FDC, o, 14);
+    ok &= redirect_call(0x45B4EB, 0x4C9D40, text_ctor) & redirect_call(0x45B551, 0x4C9D40, text_ctor) & redirect_call(0x45B5BA, 0x4C9D40, text_ctor);
+    BYTE c[21] = {0x81, 0xC6, 0xFC, 0, 0, 0, 0x56, 0x53, 0xE8, 0, 0, 0, 0, 0xE9, 0, 0, 0, 0, 0x90, 0x90, 0x90};
+    rel32(c + 9, 0x4CA11B + 13, (DWORD)create3d); rel32(c + 14, 0x4CA11B + 18, 0x4CA130);
+    ok &= patch(0x4CA11B, c, 21);
+    ok &= redirect_import(0x4CA668, 0x51F07C, text_extra);
+    oText = (text_t)detour(0x4CA570, "83ec10538bd9", 6, mytext);
+    oDraw = (draw_t)detour(0x4CA6E0, "83ec2053568bf1", 7, mydraw);
+    LOG("HUD scale (screen height / %d) for texts, power menu and crosshair: %s\n", *(int *)0x51EA0C, ok && oText && oDraw ? "on" : "FAILED");
+}
+
 static void install(void) {
     char path[MAX_PATH], *sl;
     GetModuleFileNameA(0, path, MAX_PATH);
@@ -640,6 +775,7 @@ static void install(void) {
     CloseHandle(CreateThread(0, 0, keeper, 0, 0, 0));
     LOG("F10 settings and live changes ready\n");
     hook_gen();
+    hook_hud();
     if (w < 640 || h < 480 || (w == 640 && h == 480) || w > 7680 || h > 4320) return;
     W = w; H = h;
     S = fminf(W / 640.f, H / 480.f);

@@ -2,8 +2,9 @@
 - the "is the game running?" check works whatever language Windows answers in (GitHub issue 1)
 - an unexpected error is shown, never swallowed (issue 1)
 - every page's text sits in the same place at 100 % and 150 % Windows text scaling (issue 2)
-- the "changes not applied" line and the Apply / Discard buttons are clear of each other (issue 2)"""
-import os, subprocess, sys, tempfile
+- the "changes not applied" line and the Apply / Discard buttons are clear of each other (issue 2)
+- the key list scrolls with the mouse: wheel, and clicking or dragging its scroll bar (issue 4)"""
+import os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.environ.get("LAUNCHER_DIR") or HERE, os.path.join(HERE, "..", "mod")]
 os.environ["REQUIEM_MODERN_CONF"] = tempfile.mkdtemp()
@@ -63,6 +64,28 @@ def apply_bar_clear():
     hit = [b for b in boxes if b[0] < label[2] and label[0] < b[2] and b[1] < label[3] and label[1] < b[3]]
     a.root.destroy(); return True if not hit else f"the label {label} touches {hit[0]}"
 check("the 'changes not applied' line touches nothing", apply_bar_clear)
+
+def keys_mouse():
+    a = app(1.0); a.page, a.msg = "keys", None; a.draw(); last = len(R.game_cfg.ACTIONS) - 12
+    # a hidden window gets no mouse events: run what they are bound to
+    def fire(w, seq, **v): w.tk.eval(re.sub(r"%(.)", lambda m: str(v.get(m[1], 0)), w.bind(seq)))
+    wheel = lambda d: fire(a.root, "<MouseWheel>", D=d)
+    press, move, up = (lambda x, y, q=q: fire(a.c, q, x=x, y=y) for q in ("<Button-1>", "<B1-Motion>", "<ButtonRelease-1>"))
+    shown = lambda: [i for _, (k, i) in a.hits if k == "key"]
+    try:
+        for _ in range(40): wheel(-120)
+        if shown() != list(range(last, last + 12)): return f"wheel down ends at rows {shown()}"
+        for _ in range(40): wheel(120)
+        if shown()[0] != 0: return f"wheel up ends at row {shown()[0]}"
+        press(915, 90)
+        for y in range(90, 720, 5): move(915, y)
+        if shown()[0] != last: return f"dragging the bar ends at row {shown()[0]}, not {last}"
+        up(915, 719); press(915, 100); up(915, 100)
+        if shown()[0] != 0 or a.capture: return f"a click at the top of the bar shows row {shown()[0]}"
+        press(300, 86 + 44 * 3 + 10)
+        return True if a.capture and a.keys_row == 3 else "clicking a row no longer picks it"
+    finally: a.root.destroy()
+check("the key list scrolls with the mouse", keys_mouse)
 
 def error_shown():
     a = app(1.0); a.root.after(0, lambda: 1 / 0); a.root.update(); msg = a.msg; a.root.destroy()

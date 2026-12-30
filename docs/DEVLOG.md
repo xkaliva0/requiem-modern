@@ -934,3 +934,19 @@ Lab folder: the development folder; `mod\`, `launcher\`, `menu\`, `hd\` and `tes
   y 82 of 180 in 2.1.2, reaches 180 now; the list ends at Talk/Activate. The sensitivity slider moves freely too.
 - Issue 2 leftover: the "changes not applied" line overlapped the Apply button by a few pixels; moved up, checked in
   test_launcher.py.
+
+### 2.1.4: GitHub issues 4 (launcher list) and 5 (HUD at high resolutions) (2026-12-30)
+- Issue 5: the HUD cave only scales widget quads (0x508aa0). Three other things stayed at 640x480 numbers: the power menu's
+  frame, pointer and hit test (0x434560 / 0x434b10 / 0x434ef0: lines through 0x4581d0, GetCursorPos, ClipCursor), the text
+  boxes (HUD +0xd0/+0xd4/+0xd8: plain surfaces, BltFast at 0x4ca7c2, not quads) and the crosshair (0x447d30, 0x447db0).
+  RequiemMenu.dll hook_hud() gives them the cave's scale: lines with a thicker pen, mouse converted at the three calls, text
+  surfaces created at the scaled size with a world transform (sharp text). Dialogue is placed from the bottom edge. HUD size
+  Off: no cave, no hooks. HUD_TOPLEFT (0x6BF700) makes all power menu slots grow from the top left corner.
+- First build put HUD_TOPLEFT at 0x6BF3D0, which is _DECAY_F (a friction factor): the health and ammo panels went off the
+  screen. Seen in the in-game test, moved; test_hud.py now checks that no other patch uses the address.
+- In game (test copy, 1920x1080 HUD Large, 1024x768 Extra large, 1920x1080 Off): frame and pointer on the icon, the icon under
+  the mouse is the one picked, panels in place, 600 texts drawn without trouble, 90 fps limit held.
+- One crash (0xC0000005) while the test script called the text functions from its own thread and rewrote its code between
+  calls; not seen again in 5 runs with the calls made on the game's thread.
+- Issue 4: the launcher's key list had no mouse wheel or scroll bar handling. Added; checked in test_launcher.py and with a
+  real mouse.
